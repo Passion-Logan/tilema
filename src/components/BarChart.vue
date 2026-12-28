@@ -43,7 +43,8 @@ const maxCount = computed(() => {
 })
 
 /**
- * 计算全部柱体的绘制几何:横轴均分槽位、柱体居中放置,高度按上界归一
+ * 计算全部柱体的绘制几何:横轴均分槽位、视觉柱居中放置,高度按上界归一
+ * 同时产出整列槽位的命中矩形几何,承载交互与无障碍语义,视觉柱仅负责展示
  */
 const bars = computed(() => {
   const total = props.points.length
@@ -65,6 +66,8 @@ const bars = computed(() => {
       width: barWidth,
       height,
       cx: PAD_SIDE + index * slot + slot / 2,
+      slotX: PAD_SIDE + index * slot,
+      slotWidth: slot,
     }
   })
 })
@@ -164,7 +167,7 @@ function barAria(point: DailyPoint): string {
           :x2="viewWidth - PAD_SIDE"
           :y2="PAD_TOP + plotHeight"
         />
-        <g v-for="(bar, index) in bars" :key="bar.date">
+        <g v-for="(bar, index) in bars" :key="bar.date" class="bar-group">
           <rect
             class="bar-rect"
             :class="{ 'bar-met': bar.isGoalMet }"
@@ -173,6 +176,21 @@ function barAria(point: DailyPoint): string {
             :width="bar.width"
             :height="bar.height"
             :rx="Math.min(4, bar.width / 2)"
+          />
+          <circle
+            v-if="bar.isToday"
+            class="today-dot"
+            :cx="bar.cx"
+            :cy="PAD_TOP + plotHeight + 7"
+            r="3"
+          />
+          <rect
+            class="hit-rect"
+            :x="bar.slotX"
+            :y="PAD_TOP"
+            :width="bar.slotWidth"
+            :height="plotHeight"
+            fill="transparent"
             tabindex="0"
             role="img"
             :aria-label="barAria(bar)"
@@ -181,13 +199,6 @@ function barAria(point: DailyPoint): string {
             @focus="showTip(index)"
             @blur="hideTip()"
             @click="showTip(index)"
-          />
-          <circle
-            v-if="bar.isToday"
-            class="today-dot"
-            :cx="bar.cx"
-            :cy="PAD_TOP + plotHeight + 7"
-            r="3"
           />
         </g>
         <text
@@ -253,12 +264,15 @@ function barAria(point: DailyPoint): string {
   height: auto;
 }
 
+/*
+ * 视觉柱保持纯展示:悬停与聚焦反馈由命中矩形经分组选择器传导到视觉柱
+ */
 .bar-rect {
   fill: var(--color-primary);
   transition: opacity var(--duration-fast) ease;
 }
 
-.bar-rect:hover {
+.bar-group:hover .bar-rect {
   opacity: 0.75;
 }
 
@@ -271,9 +285,13 @@ function barAria(point: DailyPoint): string {
   stroke-width: 1.5;
 }
 
-.bar-rect:focus-visible {
+/*
+ * 命中矩形承载全部交互:透明填充覆盖整列槽位,相邻列间隙按槽位边界自然划分;
+ * 键盘聚焦以整列描边环示意,描边独立于全局焦点环以覆盖半透明命中区
+ */
+.hit-rect:focus-visible {
   stroke: var(--color-ring);
-  stroke-width: 2;
+  stroke-width: 1.5;
   outline: none;
 }
 

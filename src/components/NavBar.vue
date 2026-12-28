@@ -87,10 +87,11 @@
 }
 
 /*
- * 激活页签统一主色:图标与文字同色,顶部以 3px 圆角条强化当前位置
+ * 激活页签:图标与文字用次级橙,对底面对比度约 5.3:1,满足 13px 文本要求
+ * 顶部 3px 指示条保留主色,图形装饰不受文本对比度约束
  */
 .nav-item.router-link-active {
-  color: var(--color-primary);
+  color: var(--color-secondary);
   font-weight: 700;
 }
 

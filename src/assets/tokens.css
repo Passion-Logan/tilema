@@ -17,6 +17,11 @@
   --color-muted-foreground: #CBD5E1;
   --color-border: #374151;
   --color-destructive: #EF4444;
+  /*
+   * 深底上的危险文字:#FCA5A5 对 --color-surface 实测对比度约 6.3:1,
+   * 红色本体 --color-destructive 仅保留给描边与图形传达危险语义
+   */
+  --color-destructive-foreground: #FCA5A5;
   --color-ring: #F97316;
 
   /* 主色渐变(音符、进度、呼吸球) */

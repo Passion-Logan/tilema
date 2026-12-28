@@ -5,6 +5,7 @@ import type {
   CanvasRenderer,
   EngineSnapshot,
   GamePhase,
+  RenderFrame,
   RhythmEngine,
   RhythmMode,
   SessionSummary,
@@ -12,9 +13,11 @@ import type {
 import { RHYTHM_ORDER, RHYTHM_REGISTRY } from '@/types'
 import { useSettings } from '@/composables/useSettings'
 import { useRecords } from '@/composables/useRecords'
+import { useModalFocus } from '@/composables/useModalFocus'
 import { createRhythmEngine } from '@/core/engine'
 import { createBeatAudio } from '@/core/audio'
 import { createCanvasRenderer } from '@/core/renderer'
+import { rhythmDurationText } from '@/utils/format'
 
 /*
  * 训练次数可选项与开始倒计时的固定约定
@@ -48,6 +51,8 @@ const hud = reactive({
 
 const canvasHost = ref<HTMLDivElement | null>(null)
 const canvasEl = ref<HTMLCanvasElement | null>(null)
+const summaryCardEl = ref<HTMLDivElement | null>(null)
+const pauseMaskEl = ref<HTMLDivElement | null>(null)
 
 /*
  * 引擎、渲染器与音频句柄脱离响应式系统,避免每帧深代理开销
@@ -65,6 +70,12 @@ let lastAccountedSeq = 0
 let prevCountdown = -1
 let prevContracting = false
 let prevPhase: GamePhase = 'idle'
+
+/*
+ * 最近一帧的渲染输入缓存:渲染循环停止后 ResizeObserver 依据它重绘定格画面
+ * 生命周期与组件一致,每次 loopStep 覆盖,新会话启动时清空以免旧画面残入新局
+ */
+let lastRenderFrame: RenderFrame | null = null
 
 const isPaused = computed(() => hud.phase === 'paused')
 
@@ -99,24 +110,6 @@ const orbStyle = computed(() => {
     boxShadow: `0 0 ${blur}px color-mix(in srgb, var(--color-primary) ${mixPercent}%, transparent)`,
   }
 })
-
-/**
- * 拼装节奏模式的时长说明文案
- */
-function rhythmDurationText(mode: RhythmMode): string {
-  const config = RHYTHM_REGISTRY[mode]
-  const contract = formatSecondsText(config.contractMs)
-  const relax = formatSecondsText(config.relaxMs)
-  return `收缩${contract}秒 · 放松${relax}秒`
-}
-
-/**
- * 将节奏时长毫秒值格式化为简洁秒文案:整秒直接展示,非整秒保留一位小数
- */
-function formatSecondsText(ms: number): string {
-  const seconds = ms / 1000
-  return Number.isInteger(seconds) ? `${seconds}` : seconds.toFixed(1)
-}
 
 /**
  * 将会话净时长格式化为「X分Y秒」短文案,不足一分钟时仅展示秒
@@ -175,8 +168,8 @@ function startLoop(): void {
 }
 
 /**
- * 单帧循环体:推进引擎、绘制画面、同步 HUD 并处理音效边沿
- * 相位进入 finished 后停止拉帧,结算统一由 onFinish 回调负责
+ * 单帧循环体:推进引擎、缓存并绘制画面、同步 HUD 并处理音效边沿
+ * 相位进入 finished 后停止拉帧,最后一帧留缓存供尺寸变化时重绘定格画面
  */
 function loopStep(): void {
   rafId = 0
@@ -184,7 +177,9 @@ function loopStep(): void {
     return
   }
   const snapshot = engine.tick()
-  renderer.render({ snapshot, notes: engine.getNotes() })
+  const frame: RenderFrame = { snapshot, notes: engine.getNotes() }
+  lastRenderFrame = frame
+  renderer.render(frame)
   applyHud(snapshot)
   applyAudioEdges(snapshot)
   if (snapshot.phase !== 'finished') {
@@ -231,7 +226,8 @@ function applyAudioEdges(snapshot: EngineSnapshot): void {
 
 /**
  * 开始训练:在用户手势回调内解锁音频、应用音效开关,随后启动引擎进入训练态
- * 音频解锁失败不阻塞训练,视觉节奏依旧可用
+ * 音频解锁失败不阻塞训练,视觉节奏依旧可用;同时清空上一局的帧缓存,
+ * 保证渲染循环重启前不会用旧会话的定格画面回填尺寸变化
  */
 function handleStart(): void {
   if (audio) {
@@ -241,6 +237,7 @@ function handleStart(): void {
   buildEngine()
   sessionSeq += 1
   summary.value = null
+  lastRenderFrame = null
   resetEdgeState()
   resetHud()
   engine?.start(selectedCount.value)
@@ -268,10 +265,18 @@ function handleSessionFinish(result: SessionSummary): void {
 }
 
 /**
- * 关闭结算卡并回到配置态,等待下一次训练
+ * 关闭结算卡:仅置空摘要以触发离场过渡,退场收尾统一由 after-leave 回调负责
+ * 约束:不得在此提前隐藏训练层,否则祖先 display:none 会让淡出过程不可见
  */
 function closeSummary(): void {
   summary.value = null
+}
+
+/**
+ * 结算卡离场过渡结束后的收尾:退回配置态并重置 HUD
+ * 再来一组与完成两个按钮均经 closeSummary 走此收尾
+ */
+function handleSummaryLeft(): void {
   isTraining.value = false
   resetHud()
 }
@@ -287,6 +292,16 @@ function togglePause(): void {
     engine.resume()
   } else {
     engine.pause()
+  }
+}
+
+/**
+ * 暂停遮罩的 Escape 关闭口径:仅恢复训练,不承担结束等其他语义
+ * 约束:加相位守卫,遮罩激活期间引擎意外离开 paused 时按 Esc 不产生副作用
+ */
+function resumeFromMask(): void {
+  if (hud.phase === 'paused') {
+    engine?.resume()
   }
 }
 
@@ -312,6 +327,26 @@ function handleVisibilityChange(): void {
   }
 }
 
+/*
+ * 结算卡焦点管理:出现时移焦到首个按钮,Escape 触发 closeSummary,
+ * Tab 圈定在卡内按钮,关闭后归还激活前焦点
+ */
+useModalFocus({
+  container: summaryCardEl,
+  active: () => summary.value !== null,
+  onClose: closeSummary,
+})
+
+/*
+ * 暂停遮罩焦点管理:出现时移焦到「继续」按钮,Escape 恢复训练,
+ * Tab 圈定在「继续」「结束」两按钮,遮罩消失后焦点自然留在训练舞台
+ */
+useModalFocus({
+  container: pauseMaskEl,
+  active: isPaused,
+  onClose: resumeFromMask,
+})
+
 onMounted(() => {
   audio = createBeatAudio()
   if (canvasEl.value) {
@@ -321,6 +356,13 @@ onMounted(() => {
   if (canvasHost.value) {
     resizeObserver = new ResizeObserver(() => {
       renderer?.resize()
+      /*
+       * 尺寸重设会清空画布内容,存在帧缓存时立即重绘一帧:
+       * 覆盖训练结束后渲染循环已停止的场景,保证定格画面在旋转屏幕或拖拽窗口后仍可见
+       */
+      if (lastRenderFrame) {
+        renderer?.render(lastRenderFrame)
+      }
     })
     resizeObserver.observe(canvasHost.value)
   }
@@ -427,7 +469,14 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <div v-if="isPaused" class="pause-mask">
+      <div
+        v-if="isPaused"
+        ref="pauseMaskEl"
+        class="pause-mask"
+        role="dialog"
+        aria-modal="true"
+        aria-label="训练已暂停"
+      >
         <div class="pause-card">
           <p class="pause-title">已暂停</p>
           <button type="button" class="primary-btn" @click="togglePause">继续</button>
@@ -435,9 +484,15 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <Transition name="fade">
+      <Transition name="fade" @after-leave="handleSummaryLeft">
         <div v-if="summary" class="modal-mask">
-          <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="summary-title">
+          <div
+            ref="summaryCardEl"
+            class="modal-card"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="summary-title"
+          >
             <h2 id="summary-title" class="modal-title">训练完成</h2>
             <p class="summary-count">
               本次 {{ summary.count }} 次

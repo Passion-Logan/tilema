@@ -4,12 +4,15 @@ import { RHYTHM_ORDER, RHYTHM_REGISTRY } from '@/types'
 import type { RhythmMode } from '@/types'
 import { useRecords } from '@/composables/useRecords'
 import { useSettings } from '@/composables/useSettings'
+import { useModalFocus } from '@/composables/useModalFocus'
+import { rhythmDurationText } from '@/utils/format'
 
 const { settings, updateSettings } = useSettings()
 const { clearAllRecords } = useRecords()
 
 const showConfirm = ref(false)
 const clearedTip = ref(false)
+const confirmCardEl = ref<HTMLDivElement | null>(null)
 
 /*
  * 行内提示的自动消失定时器句柄,组件卸载时同步清理
@@ -70,23 +73,16 @@ function confirmClear(): void {
   }, 3000)
 }
 
-/**
- * 将节奏时长毫秒值格式化为简洁秒文案:整秒直接展示,非整秒保留一位小数
+/*
+ * 确认模态焦点管理:出现时移焦到「取消」按钮,Escape 触发取消,
+ * 关闭后焦点归还到激活前元素;「清除全部训练记录」按钮是模态唯一入口,
+ * 激活前焦点必然落在其上,归还快照即完成对它的焦点归还
  */
-function formatSecondsText(ms: number): string {
-  const seconds = ms / 1000
-  return Number.isInteger(seconds) ? `${seconds}` : seconds.toFixed(1)
-}
-
-/**
- * 拼装节奏模式的时长说明文案
- */
-function rhythmDurationText(mode: RhythmMode): string {
-  const config = RHYTHM_REGISTRY[mode]
-  const contract = formatSecondsText(config.contractMs)
-  const relax = formatSecondsText(config.relaxMs)
-  return `收缩${contract}秒 · 放松${relax}秒`
-}
+useModalFocus({
+  container: confirmCardEl,
+  active: showConfirm,
+  onClose: cancelClear,
+})
 
 onBeforeUnmount(() => {
   window.clearTimeout(clearedTimer)
@@ -174,7 +170,13 @@ onBeforeUnmount(() => {
 
     <Transition name="fade">
       <div v-if="showConfirm" class="modal-mask">
-        <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
+        <div
+          ref="confirmCardEl"
+          class="modal-card"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="confirm-title"
+        >
           <h3 id="confirm-title" class="modal-title">确认清除全部记录?</h3>
           <p class="modal-text">该操作不可恢复,将删除全部每日训练记录与统计数据。</p>
           <div class="modal-actions">
@@ -374,6 +376,7 @@ onBeforeUnmount(() => {
 
 /*
  * 危险区:红描边与主界面明确隔离,强调操作的不可逆性
+ * 文字一律用深底危险前景色保证对比度,红本体仅保留给描边与悬停底色
  */
 .danger-card {
   margin-top: var(--space-5);
@@ -390,7 +393,7 @@ onBeforeUnmount(() => {
   margin: 0;
   font-size: 16px;
   font-weight: 700;
-  color: var(--color-destructive);
+  color: var(--color-destructive-foreground);
 }
 
 .danger-btn {
@@ -398,7 +401,7 @@ onBeforeUnmount(() => {
   border: 1px solid var(--color-destructive);
   border-radius: var(--radius-md);
   background: transparent;
-  color: var(--color-destructive);
+  color: var(--color-destructive-foreground);
   font-size: 15px;
   font-weight: 600;
   cursor: pointer;

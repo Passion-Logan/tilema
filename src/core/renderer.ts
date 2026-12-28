@@ -3,6 +3,7 @@
  * 纯函数式绘制,不持有跨帧可变状态,每帧画面完全由 RenderFrame 数据推导
  */
 import type { CanvasRenderer, EngineSnapshot, NoteView, RenderFrame } from '@/types'
+import { clamp01 } from '@/utils/math'
 
 /** 主橙(与 tokens.css 的 --color-primary 同源):音符与判定线主色 */
 const COLOR_PRIMARY = '#F97316'
@@ -76,19 +77,6 @@ const COUNTDOWN_PULSE = 0.12
 const FINISH_FONT_SIZE = 30
 /** 显示字体栈(与 tokens.css 的 --font-display 同源) */
 const FONT_DISPLAY = 'Barlow Condensed, PingFang SC, Microsoft YaHei, sans-serif'
-
-/**
- * 将数值钳制到 0 到 1 区间
- */
-function clamp01(value: number): number {
-  if (value < 0) {
-    return 0
-  }
-  if (value > 1) {
-    return 1
-  }
-  return value
-}
 
 /**
  * 计算轨道左缘 x 坐标:取整对齐物理像素,保证两侧描边稳定不抖

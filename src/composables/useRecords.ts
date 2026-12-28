@@ -2,7 +2,7 @@
  * 训练记录状态组合式模块:模块级单例,负责按日本地归档、统计口径与持久化
  * 记录数组始终保持按日期键升序;所有日期口径基于本地时区
  */
-import { computed, reactive, toRaw } from 'vue'
+import { computed, reactive, ref, toRaw } from 'vue'
 import type { ComputedRef } from 'vue'
 import { STORAGE_KEYS } from '@/types'
 import type { DailyPoint, DailyRecord, RecordsApi, SessionSummary } from '@/types'
@@ -10,7 +10,7 @@ import { isRhythmMode, useSettings } from '@/composables/useSettings'
 import { addDays, recentDateKeys, toDateKey } from '@/utils/date'
 import { loadStorage, saveStorage } from '@/utils/storage'
 
-/** 本地日期键格式(YYYY-MM-DD),用于过滤可归档的记录 */
+/** 本地日期键格式(YYYY-MM-DD):仅约束形状,日历真实性由归一化流程二次校验 */
 const DATE_KEY_PATTERN = /^\d{4}-\d{2}-\d{2}$/
 
 /**
@@ -37,7 +37,8 @@ function compareDateKeys(a: string, b: string): number {
 }
 
 /**
- * 归一化单条存储记录:日期键非法返回 null,数值与节奏字段非法回退安全值
+ * 归一化单条存储记录:日期键非法(形状不符或日历上不存在)返回 null,数值与节奏字段非法回退安全值
+ * 日期真实性以本地零点解析后再回转校验,拦截 "2026-02-30" 这类会被 Date 静默进位的非法键
  */
 function normalizeRecord(raw: unknown): DailyRecord | null {
   if (typeof raw !== 'object' || raw === null) {
@@ -45,6 +46,10 @@ function normalizeRecord(raw: unknown): DailyRecord | null {
   }
   const source = raw as Record<string, unknown>
   if (typeof source.date !== 'string' || !DATE_KEY_PATTERN.test(source.date)) {
+    return null
+  }
+  const parsedDate = new Date(`${source.date}T00:00:00`)
+  if (Number.isNaN(parsedDate.getTime()) || toDateKey(parsedDate) !== source.date) {
     return null
   }
   return {
@@ -94,8 +99,20 @@ const settingsApi = useSettings()
 /** 全部记录只读视图:每次变更生成全新数组与记录副本,外部无法借引用改写持久化数据 */
 const records = computed<DailyRecord[]>(() => state.map((item) => ({ ...item })))
 
-/** 今日记录只读副本(无则 null),日期键在每次求值时实时计算 */
+/**
+ * 分钟级时钟信号:存放当前日期键,每 60 秒刷新一次
+ * 「今日」口径相关的计算属性在 getter 内以 void 读取本值,仅为注册响应式依赖,使跨午夜后口径自动失效
+ * 模块级定时器与单例状态同生命周期,应用存续期间常驻,因此无需清理
+ */
+const clockTick = ref(toDateKey(new Date()))
+
+setInterval(() => {
+  clockTick.value = toDateKey(new Date())
+}, 60 * 1000)
+
+/** 今日记录只读副本(无则 null):日期键在每次求值时实时计算,时钟信号保证跨午夜后口径自动失效 */
 const todayRecord = computed<DailyRecord | null>(() => {
+  void clockTick.value
   const todayKey = toDateKey(new Date())
   const found = state.find((item) => item.date === todayKey)
   return found === undefined ? null : { ...found }
@@ -106,9 +123,10 @@ const todayCount = computed<number>(() => todayRecord.value?.count ?? 0)
 
 /**
  * 连续打卡天数:今天有记录从今天起算,否则昨天有记录从昨天起算,再无则归零
- * 今天未练不视作断签,与契约注释口径一致
+ * 今天未练不视作断签,与契约注释口径一致;时钟信号保证跨午夜后口径自动失效
  */
 const streakDays = computed<number>(() => {
+  void clockTick.value
   const doneDates = new Set(state.map((item) => item.date))
   const today = new Date()
   const hasToday = doneDates.has(toDateKey(today))
@@ -202,6 +220,7 @@ function clearAllRecords(): void {
  */
 function recentPoints(days: number): ComputedRef<DailyPoint[]> {
   return computed<DailyPoint[]>(() => {
+    void clockTick.value
     const goal = settingsApi.settings.value.dailyGoal
     const todayKey = toDateKey(new Date())
     const byDate = new Map(state.map((item): [string, DailyRecord] => [item.date, item]))

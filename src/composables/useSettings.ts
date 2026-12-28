@@ -1,6 +1,6 @@
 /**
  * 设置状态组合式模块:模块级单例,负责用户设置的校验、更新与本地持久化
- * 校验口径:dailyGoal 越界钳制到 [1,2000];defaultRhythm 必须在节奏注册表内;soundEnabled 必须为布尔
+ * 校验口径:dailyGoal 向下取整后钳制到 [1,2000];defaultRhythm 必须在节奏注册表内;soundEnabled 必须为布尔
  */
 import { computed, reactive, toRaw } from 'vue'
 import { RHYTHM_REGISTRY, STORAGE_KEYS } from '@/types'
@@ -33,19 +33,21 @@ export function isRhythmMode(value: unknown): value is RhythmMode {
 
 /**
  * 校验每日目标次数
- * 非有限数值视为无效返回 null,交由调用方忽略该项;<=0 钳制到下限,>2000 钳制到上限
+ * 先向下取整以匹配「次数」的整数语义(与训练引擎计划次数口径一致),再钳制区间 [1,2000]
+ * 非有限数值视为无效返回 null,交由调用方忽略该项
  */
 function sanitizeDailyGoal(value: unknown): number | null {
   if (typeof value !== 'number' || !Number.isFinite(value)) {
     return null
   }
-  if (value <= 0) {
+  const floored = Math.floor(value)
+  if (floored <= 0) {
     return DAILY_GOAL_MIN
   }
-  if (value > DAILY_GOAL_MAX) {
+  if (floored > DAILY_GOAL_MAX) {
     return DAILY_GOAL_MAX
   }
-  return value
+  return floored
 }
 
 /**
